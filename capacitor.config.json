@@ -1,0 +1,7 @@
+{
+  "appId": "com.sonora.music",
+  "appName": "Sonora",
+  "webDir": "www",
+  "backgroundColor": "#0b0b0b",
+  "server": { "androidScheme": "https" }
+}
