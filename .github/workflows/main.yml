@@ -1,0 +1,115 @@
+              @Override public void onTaskRemoved(Intent rootIntent) {
+                  halt();
+                  super.onTaskRemoved(rootIntent);
+              }
+
+              @Override public void onDestroy() {
+                  if (wl != null && wl.isHeld()) wl.release();
+                  super.onDestroy();
+              }
+          }
+          EOF
+          cat > $D/BackgroundAudioPlugin.java <<'EOF'
+          package com.sonora.music;
+
+          import android.Manifest;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.os.Build;
+          import androidx.core.app.ActivityCompat;
+          import androidx.core.content.ContextCompat;
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+
+          @CapacitorPlugin(name = "BackgroundAudio")
+          public class BackgroundAudioPlugin extends Plugin {
+
+              @Override public void load() {
+                  MediaService.listener = name -> notifyListeners("action", new JSObject().put("name", name));
+              }
+
+              @PluginMethod public void show(PluginCall call) {
+                  if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(getContext(), Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                      ActivityCompat.requestPermissions(getActivity(), new String[]{Manifest.permission.POST_NOTIFICATIONS}, 7);
+                  }
+                  boolean playing = call.getBoolean("playing", true);
+                  Intent i = new Intent(getContext(), MediaService.class);
+                  i.setAction("SHOW");
+                  i.putExtra("title", call.getString("title", "Sonora"));
+                  i.putExtra("artist", call.getString("artist", ""));
+                  i.putExtra("playing", playing);
+                  ContextCompat.startForegroundService(getContext(), i);
+                  call.resolve();
+              }
+
+              @PluginMethod public void stop(PluginCall call) {
+                  getContext().stopService(new Intent(getContext(), MediaService.class));
+                  call.resolve();
+              }
+          }
+          EOF
+          cat > $D/MainActivity.java <<'EOF'
+          package com.sonora.music;
+
+          import android.os.Bundle;
+          import android.webkit.WebView;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override public void onCreate(Bundle savedInstanceState) {
+                  registerPlugin(BackgroundAudioPlugin.class);
+                  super.onCreate(savedInstanceState);
+              }
+
+              // Mantiene el WebView activo al minimizar la app para que la música no se corte
+              @Override public void onPause() {
+                  super.onPause();
+                  if (getBridge() != null) {
+                      WebView w = getBridge().getWebView();
+                      if (w != null) { w.onResume(); w.resumeTimers(); }
+                  }
+              }
+          }
+          EOF
+          python3 - <<'PY'
+          p = "android/app/src/main/AndroidManifest.xml"
+          s = open(p, encoding="utf-8").read()
+          if "MediaService" not in s:
+              perms = "".join('<uses-permission android:name="android.permission.%s" />\n    ' % x for x in ["FOREGROUND_SERVICE", "FOREGROUND_SERVICE_MEDIA_PLAYBACK", "WAKE_LOCK", "POST_NOTIFICATIONS"])
+              s = s.replace("<application", perms + "<application", 1)
+              s = s.replace("</application>", '<service android:name=".MediaService" android:exported="false" android:foregroundServiceType="mediaPlayback" />\n    </application>', 1)
+          open(p, "w", encoding="utf-8").write(s)
+          PY
+          python3 - <<'PY'
+          p = "www/index.html"
+          s = open(p, encoding="utf-8").read()
+          snip = """<script>
+          (function () {
+            var C = window.Capacitor;
+            if (!C || !C.isNativePlatform || !C.isNativePlatform()) return;
+            var BG = C.registerPlugin("BackgroundAudio"), au = document.getElementById("au");
+            function sync() {
+              var t = document.getElementById("nt"), a = document.getElementById("na");
+              BG.show({ title: t ? t.textContent : "Sonora", artist: a ? a.textContent : "", playing: !au.paused }).catch(function () {});
+            }
+            ["play", "pause"].forEach(function (e) { au.addEventListener(e, sync); });
+            BG.addListener("action", function (e) {
+              var id = { prev: "pv", toggle: "pp", next: "nx" }[e.name];
+              if (id) document.getElementById(id).click();
+            });
+          })();
+          </script>"""
+          if "BackgroundAudio" not in s:
+              s = s.replace("</body>", snip + "\n</body>", 1)
+          open(p, "w", encoding="utf-8").write(s)
+          PY
+      - run: npx @capacitor/assets generate --android
+      - run: npx cap sync android
+      - run: cd android && chmod +x gradlew && ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sonora-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
