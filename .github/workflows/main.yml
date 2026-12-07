@@ -1,0 +1,128 @@
+                      data.put("name", action);
+                      notifyListeners("action", data);
+                  };
+              }
+
+              @PluginMethod public void show(PluginCall call) {
+                  Intent intent = new Intent(getContext(), MediaService.class);
+                  intent.setAction("SHOW");
+                  intent.putExtra("title", call.getString("title", "Sonora"));
+                  intent.putExtra("artist", call.getString("artist", ""));
+                  intent.putExtra("playing", call.getBoolean("playing", false));
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      ContextCompat.startForegroundService(getContext(), intent);
+                  } else {
+                      getContext().startService(intent);
+                  }
+                  call.resolve();
+              }
+
+              @PluginMethod public void stop(PluginCall call) {
+                  Intent intent = new Intent(getContext(), MediaService.class);
+                  intent.setAction("STOP");
+                  getContext().startService(intent);
+                  call.resolve();
+              }
+          }
+          JAVA
+
+          cat > "$D/MainActivity.java" <<'JAVA'
+          package com.sonora.music;
+
+          import android.os.Bundle;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override public void onCreate(Bundle savedInstanceState) {
+                  registerPlugin(BackgroundAudioPlugin.class);
+                  super.onCreate(savedInstanceState);
+              }
+          }
+          JAVA
+
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("android/app/src/main/AndroidManifest.xml")
+          s = p.read_text(encoding="utf-8")
+          permissions = [
+              "android.permission.FOREGROUND_SERVICE",
+              "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+              "android.permission.WAKE_LOCK",
+              "android.permission.POST_NOTIFICATIONS",
+          ]
+          for permission in permissions:
+              tag = f'<uses-permission android:name="{permission}" />'
+              if tag not in s:
+                  s = s.replace("<application", f"    {tag}\n    <application", 1)
+          service = ('<service android:name=".MediaService" '
+                     'android:exported="false" '
+                     'android:foregroundServiceType="mediaPlayback" />')
+          if "com.sonora.music.MediaService" not in s and 'android:name=".MediaService"' not in s:
+              s = s.replace("</application>", f"        {service}\n    </application>", 1)
+          p.write_text(s, encoding="utf-8")
+          PY
+
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("www/index.html")
+          s = p.read_text(encoding="utf-8")
+          marker = '/* SONORA_BACKGROUND_AUDIO_BRIDGE */'
+          if marker not in s:
+              script = r'''<script>
+          /* SONORA_BACKGROUND_AUDIO_BRIDGE */
+          (function () {
+            var cap = window.Capacitor;
+            if (!cap || typeof cap.registerPlugin !== "function" ||
+                !cap.isNativePlatform || !cap.isNativePlatform()) return;
+            var audio = document.getElementById("au");
+            if (!audio) return;
+            var BackgroundAudio = cap.registerPlugin("BackgroundAudio");
+            var timer;
+            function update() {
+              var title = document.getElementById("nt");
+              var artist = document.getElementById("na");
+              BackgroundAudio.show({
+                title: title ? title.textContent.trim() : "Sonora",
+                artist: artist ? artist.textContent.trim() : "",
+                playing: !audio.paused && !audio.ended
+              }).catch(function (error) { console.warn("Sonora background audio:", error); });
+            }
+            ["play", "pause", "ended", "loadedmetadata"].forEach(function (eventName) {
+              audio.addEventListener(eventName, function () {
+                clearTimeout(timer);
+                timer = setTimeout(update, 250);
+              });
+            });
+            BackgroundAudio.addListener("action", function (event) {
+              var ids = { prev: "pv", toggle: "pp", next: "nx" };
+              var button = ids[event.name] && document.getElementById(ids[event.name]);
+              if (button) button.click();
+            });
+            document.addEventListener("visibilitychange", function () {
+              if (!document.hidden) update();
+            });
+          })();
+          </script>'''
+              if "</body>" not in s:
+                  raise SystemExit("No se encontró </body> en www/index.html")
+              s = s.replace("</body>", script + "\n</body>", 1)
+          p.write_text(s, encoding="utf-8")
+          PY
+
+      - name: Generar iconos Android
+        run: npx @capacitor/assets generate --android
+
+      - name: Sincronizar Capacitor
+        run: npx cap sync android
+
+      - name: Compilar APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
+
+      - name: Guardar APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: sonora-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
